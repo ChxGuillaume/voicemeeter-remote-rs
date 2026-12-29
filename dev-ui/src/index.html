@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voicemeeter test page</title>
+<style>
+:root { color-scheme: dark; --bg: #0f1216; --card: #181d23; --line: #2a323b; --text: #e8edf2; --dim: #93a0ad; --on: #35c98a; --off: #ff6b6b; --accent: #5aa9ff }
+* { box-sizing: border-box }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, sans-serif }
+header { position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; padding: 12px 20px; background: var(--card); border-bottom: 1px solid var(--line) }
+h1 { font-size: 16px; margin: 0 } h2 { font-size: 14px; margin: 0 0 10px }
+#status { color: var(--dim); flex: 1 } #status.ok { color: var(--on) } #status.bad { color: var(--off) }
+main { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr)); gap: 14px; padding: 14px 20px; align-items: start }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; min-width: 0 }
+.item + .item { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line) }
+.row { display: grid; grid-template-columns: minmax(0, 1fr) 84px 120px 60px; gap: 10px; align-items: center; min-height: 36px }
+.row.sub { padding-left: 16px; color: var(--dim) }
+.name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+small { color: var(--dim) }
+button, select, input, textarea { font: inherit; color: inherit; background: #222a33; border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px }
+button { cursor: pointer } button:hover { border-color: var(--accent) }
+button.mute { color: var(--on) } button.mute.muted { color: var(--off) }
+input[type=range] { padding: 0; width: 100%; accent-color: var(--accent) }
+.extra { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 4px 0 0 16px; color: var(--dim) }
+.meter { height: 6px; border-radius: 3px; background: #222a33; overflow: hidden; flex: 1; min-width: 80px } .meter i { display: block; height: 100%; width: 0; background: var(--on) }
+#log { max-height: 340px; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere }
+#log div { padding: 3px 0; border-bottom: 1px solid var(--line) } #log .bad { color: var(--off) }
+form { display: grid; gap: 8px } textarea { min-height: 70px; font-family: ui-monospace, monospace }
+.wide { grid-column: 1 / -1 } .pick { padding: 0 0 12px }
+.groups { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr)); gap: 14px 24px }
+h3 { font-size: 12px; margin: 0 0 4px; color: var(--dim) }
+.setting { display: grid; grid-template-columns: minmax(0, 1fr) 130px 62px; gap: 10px; align-items: center; min-height: 32px }
+.setting button { grid-column: 2 / -1 }
+</style>
+</head>
+<body>
+<header>
+  <h1>Voicemeeter test page</h1>
+  <span id="status" role="status">Connecting…</span>
+  <label><input type="checkbox" id="meters"> Meters</label>
+  <button id="check">Compare with a fresh read</button>
+</header>
+<main>
+  <section><h2>Strips</h2><div id="strips"></div></section>
+  <section><h2>Buses</h2><div id="buses"></div></section>
+  <section class="wide">
+    <h2>Settings</h2>
+    <div class="extra pick">
+      <select id="target" aria-label="Strip or bus"></select>
+      <select id="page" aria-label="Settings to show"><option value="">Main</option><option value="Eq">EQ</option></select>
+      <label id="channelLabel" hidden>Channel <select id="channel"></select></label>
+      <label id="allLabel" hidden><input type="checkbox" id="all" checked> Change every channel</label>
+    </div>
+    <div id="settings" class="groups"></div>
+  </section>
+  <section>
+    <h2>Any parameter</h2>
+    <form id="raw">
+      <input name="name" value="Strip[0].Label" aria-label="Parameter" required>
+      <select name="kind" aria-label="Type"><option value="text">Text</option><option value="number">Number</option></select>
+      <input name="value" placeholder="New value, or empty to only read" aria-label="New value">
+      <button>Read or set</button>
+    </form>
+  </section>
+  <section>
+    <h2>Script</h2>
+    <form id="script">
+      <textarea name="script" aria-label="Script" placeholder="Strip[0].Gain = -6.0" required></textarea>
+      <button>Run</button>
+    </form>
+  </section>
+  <section><h2>Log</h2><div id="log"></div></section>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node }
+let socket, state, lastId = 0, dragging = false
+const asked = new Map()
+
+const log = (text, bad) => {
+  $('log').prepend(el('div', { textContent: `${new Date().toLocaleTimeString()} ${text}`, className: bad ? 'bad' : '' }))
+  while ($('log').children.length > 200) $('log').lastChild.remove()
+}
+const status = (text, kind) => { $('status').textContent = text; $('status').className = kind }
+const ask = message => new Promise(done => {
+  if (socket?.readyState !== WebSocket.OPEN) return log('Not connected', true)
+  asked.set(++lastId, { done, name: message.do })
+  socket.send(JSON.stringify({ ask: lastId, ...message }))
+})
+
+const throttled = send => {
+  let timer, next
+  return value => {
+    next = value
+    timer ??= setTimeout(() => { timer = undefined; send(next) }, 60)
+  }
+}
+const row = (name, title, key, { index, muted, gain }, muteCommand, gainCommand) => {
+  const decibels = el('small', { textContent: `${gain.toFixed(1)} dB` })
+  const send = throttled(value => ask({ do: gainCommand, index, gain: value }))
+  const slider = el('input', { type: 'range', min: -60, max: 12, step: 0.1, value: gain, ariaLabel: `Gain of ${name}` })
+  slider.oninput = () => { dragging = true; decibels.textContent = `${Number(slider.value).toFixed(1)} dB`; send(Number(slider.value)) }
+  slider.onchange = () => { dragging = false }
+  const bar = el('i'); bar.dataset.meter = key
+  return el('div', { className: 'item' },
+    el('div', { className: 'row' },
+      el('span', { className: 'name', textContent: name, title }),
+      el('button', { className: muted ? 'mute muted' : 'mute', textContent: muted ? 'Muted' : 'On', ariaLabel: `${name}: ${muted ? 'muted' : 'on'}`, onclick: () => ask({ do: muteCommand, index, muted: !muted }) }),
+      slider, decibels),
+    el('div', { className: 'extra' }, el('span', { textContent: title }), el('div', { className: 'meter' }, bar)))
+}
+
+const render = () => {
+  if (dragging) return
+  fillTargets()
+  readSoon()
+  $('strips').replaceChildren(...(state?.strips ?? []).map(strip =>
+    row(`${strip.index} ${strip.label || (strip.hardware ? 'Hardware input' : 'Virtual input')}`, strip.hardware ? strip.device ?? 'No device' : 'Virtual', `strips/${strip.index}`, strip, 'muteStrip', 'stripGain')))
+  $('buses').replaceChildren(...(state?.buses ?? []).map(bus =>
+    row(`${bus.name} ${bus.label}`, bus.device ?? (bus.name.startsWith('B') ? 'Virtual' : 'No device'), `buses/${bus.index}`, bus, 'muteBus', 'busGain')))
+}
+
+const sections = () => {
+  const [type, index] = $('target').value.split('/')
+  const eq = type !== 'effects' && $('page').value
+  return { type: type + (eq || ''), index: Number(index), channel: Number($('channel').value) }
+}
+const fillTargets = () => {
+  const { value } = $('target')
+  $('target').replaceChildren(
+    ...(state?.strips ?? []).map(strip => el('option', { value: `strip/${strip.index}`, textContent: `Strip ${strip.index} ${strip.label || strip.device || ''}` })),
+    ...(state?.buses ?? []).map(bus => el('option', { value: `bus/${bus.index}`, textContent: `Bus ${bus.name} ${bus.label}` })),
+    ...(state?.kind === 'potato' ? [el('option', { value: 'effects', textContent: 'Reverb and delay' })] : []))
+  if ([...$('target').options].some(option => option.value === value)) $('target').value = value
+  const channels = $('target').value.startsWith('bus') ? 8 : 2
+  if ($('channel').options.length !== channels) $('channel').replaceChildren(...Array.from({ length: channels }, (_, index) => el('option', { value: index, textContent: index + 1 })))
+  const eq = $('page').value && $('target').value !== 'effects'
+  $('page').hidden = $('target').value === 'effects'
+  $('channelLabel').hidden = $('allLabel').hidden = !eq
+}
+const setParameter = (name, value) => {
+  const all = $('all').checked && /EQ\.channel\[\d+\]/i.test(name)
+  const names = all ? [...$('channel').options].map(({ value }) => name.replace(/channel\[\d+\]/, `channel[${value}]`)) : [name]
+  for (const name of names) ask({ do: 'setNumber', name, value })
+}
+const setting = ({ name, label, control, value }) => {
+  const text = el('span', { className: 'name', textContent: label, title: name })
+  if (control.type === 'switch') return el('div', { className: 'setting' }, text, el('button', { className: value ? 'mute' : '', textContent: value ? 'On' : 'Off', ariaLabel: `${label}: ${value ? 'on' : 'off'}`, onclick: () => setParameter(name, value ? 0 : 1) }))
+  const digits = control.step >= 1 ? 0 : control.step >= 0.09 ? 1 : 2
+  const shown = el('small', { textContent: value.toFixed(digits) })
+  const send = throttled(value => setParameter(name, value))
+  const curved = /\.f$/.test(name)
+  const input = el('input', { type: 'range', ariaLabel: label, ...(curved ? { min: Math.log(control.min), max: Math.log(control.max), step: 'any', value: Math.log(value) } : { min: control.min, max: control.max, step: Number(control.step.toFixed(3)), value }) })
+  input.oninput = () => { dragging = true; const now = curved ? Math.round(Math.exp(input.value)) : Number(input.value); shown.textContent = now.toFixed(digits); send(now) }
+  input.onchange = () => { dragging = false; readSettings() }
+  return el('div', { className: 'setting' }, text, input, shown)
+}
+let reading = 0
+const readSettings = async () => {
+  const mine = ++reading
+  if (!state) return $('settings').replaceChildren()
+  const { result } = await ask({ do: 'parameters', section: sections() }) ?? {}
+  if (mine !== reading || dragging || !result) return
+  const focused = document.activeElement?.closest?.('.setting')?.querySelector('.name').title
+  const groups = Map.groupBy(result, parameter => parameter.group)
+  $('settings').replaceChildren(...(result.length ? [...groups].map(([name, list]) => el('div', {}, el('h3', { textContent: name }), ...list.map(setting))) : [el('small', { textContent: 'Nothing here in this version.' })]))
+  if (focused) document.querySelector(`.setting .name[title="${CSS.escape(focused)}"]`)?.parentElement.querySelector('button, input').focus()
+}
+const readSoon = throttled(() => readSettings())
+
+const changes = (before, after) => ['strips', 'buses'].flatMap(side => after[side].flatMap((now, index) =>
+  Object.keys(now).filter(key => before[side][index]?.[key] !== now[key]).map(key => `${side} ${index} ${key}: ${before[side][index]?.[key]} → ${now[key]}`)))
+
+const connect = () => {
+  socket = new WebSocket(`ws://${location.host}/ws`)
+  socket.onopen = () => { if ($('meters').checked) ask({ do: 'meters', enabled: true }) }
+  socket.onmessage = ({ data }) => {
+    const message = JSON.parse(data)
+    if (message.type === 'levels') {
+      for (const side of ['strips', 'buses']) message.levels[side].forEach((level, index) => {
+        const bar = document.querySelector(`[data-meter="${side}/${index}"]`)
+        if (bar) bar.style.width = `${level > 0 ? Math.min(100, Math.max(0, (20 * Math.log10(level) + 60) / 60 * 100)) : 0}%`
+      })
+    } else if (message.type === 'state') {
+      const before = state
+      state = message.state
+      status(`${message.name} ${state.version}`, 'ok')
+      if (message.event) before?.kind === state.kind ? changes(before, state).forEach(text => log(text)) : log(`${message.name} started`)
+      render()
+    } else if (message.type === 'other') readSoon()
+    else if (message.type === 'disconnected') {
+      state = undefined
+      status(message.error, 'bad')
+      if (message.event) log('Voicemeeter closed')
+      render()
+    } else {
+      const { done, name } = asked.get(message.ask) ?? {}
+      asked.delete(message.ask)
+      if (message.error) { log(`${name ?? 'Request'}: ${message.error}`, true); render() }
+      done?.(message)
+    }
+  }
+  socket.onclose = () => { asked.clear(); status('The test server is not running', 'bad'); setTimeout(connect, 2000) }
+}
+addEventListener('pointerup', () => setTimeout(() => { dragging = false; render() }, 100))
+for (const id of ['target', 'page', 'channel']) $(id).onchange = () => { fillTargets(); readSettings() }
+$('meters').onchange = event => ask({ do: 'meters', enabled: event.target.checked })
+$('check').onclick = async () => {
+  const { result } = await ask({ do: 'check' })
+  if (result) log(result.same ? 'Same as a fresh read' : 'Different from a fresh read', !result.same)
+}
+$('raw').onsubmit = async event => {
+  event.preventDefault()
+  const { name, kind, value } = Object.fromEntries(new FormData(event.target))
+  const number = kind === 'number'
+  if (value && number && !Number.isFinite(Number(value))) return log(`${value} is not a number`, true)
+  const { result, error } = await ask(value ? { do: number ? 'setNumber' : 'setText', name, value: number ? Number(value) : value } : { do: kind, name })
+  if (!error) log(value ? `${name} set to ${value}` : `${name}: ${JSON.stringify(result)}`)
+}
+$('script').onsubmit = async event => {
+  event.preventDefault()
+  const { error } = await ask({ do: 'script', script: new FormData(event.target).get('script') })
+  if (!error) log('Script sent')
+}
+connect()
+</script>
+</body>
+</html>

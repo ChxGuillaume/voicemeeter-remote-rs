@@ -1,0 +1,36 @@
+[package]
+name = "voicemeeter-remote"
+version = "0.1.0"
+edition = "2021"
+description = "Unofficial async client for the Voicemeeter Remote API: strips, buses, mute, gain, levels and live events"
+license = "MIT"
+repository = "https://github.com/ChxGuillaume/voicemeeter-remote-rs"
+readme = "README.md"
+keywords = ["voicemeeter", "banana", "potato", "audio", "mixer"]
+categories = ["api-bindings", "multimedia::audio"]
+include = ["/src/**/*.rs", "/examples/*.rs", "/README.md", "/LICENSE"]
+
+[package.metadata.docs.rs]
+all-features = true
+targets = ["x86_64-pc-windows-msvc"]
+
+[features]
+serde = ["dep:serde"]
+
+[dependencies]
+libloading = "0.9"
+serde = { version = "1", features = ["derive"], optional = true }
+thiserror = "2"
+tokio = { version = "1", features = ["sync"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[workspace]
+members = ["dev-ui"]
+
+[lints.rust]
+unsafe_code = "deny"

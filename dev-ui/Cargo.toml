@@ -1,0 +1,12 @@
+[package]
+name = "voicemeeter-remote-dev-ui"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "ws"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+voicemeeter-remote = { path = "..", features = ["serde"] }
